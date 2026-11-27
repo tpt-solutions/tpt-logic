@@ -1,0 +1,92 @@
+Design Specification: tpt-logic (v0.1.0)
+Repository: tpt-logic
+Maintainer: TPT Solutions
+Dependency Policy:
+Inbound: STRICT. Only MIT, BSD, Zlib, or zero-dependency crates. NO Apache-2.0.
+Outbound: Standard Rust dual-license (MIT OR Apache-2.0).
+Objective: To provide a self-contained, zero-dependency neuro-symbolic verification engine. It translates probabilistic ML outputs into formal logical constraints (specifically Quantifier-Free Linear Real Arithmetic - QF_LRA) and mathematically proves they satisfy safety contracts before execution.
+1. Architectural Mandate
+Current AI fails in high-stakes environments because it is stochastic. It outputs probabilities, not guarantees. tpt-logic acts as the deterministic containment layer.
+It does not try to make the neural network deterministic. Instead, it takes the confidence intervals and tensor outputs from tpt-ml-proven / tpt-gpu, translates them into linear inequalities, and uses a self-contained Fourier-Motzkin elimination solver to prove that the output strictly satisfies the domain's requires/ensures contracts. If the math does not prove the contract, the action is dropped. Zero hallucinations allowed past the gate.
+2. Workspace & Crate Breakdown
+tpt-logic is a Cargo workspace consisting of five strictly bounded crates.
+Crate 1: tpt-logic-ast (The Foundation)
+Purpose: Defines the core symbolic logic Abstract Syntax Tree. Zero external dependencies. no_std compatible.
+Key Structs & Traits:
+/// A variable in the logical space (e.g., "patient_age", "diagnosis_confidence")
+pub struct Variable {
+    pub name: String,
+    pub domain: Domain, // Real, Integer, Boolean
+}
+
+/// A linear expression: a1*x1 + a2*x2 + ... + c
+pub struct LinearExpression {
+    pub terms: Vec<(f64, Variable)>, // Coefficients and variables
+    pub constant: f64,
+}
+
+/// A single constraint: Expr <= 0, Expr == 0, etc.
+pub struct Constraint {
+    pub lhs: LinearExpression,
+    pub op: ComparisonOp, // LessThan, LessEq, Equal, GreaterEq, GreaterThan
+}
+
+/// The ultimate gate. A set of constraints that must be satisfied.
+pub struct Contract {
+    pub requires: Vec<Constraint>, // Pre-conditions (e.g., input bounds)
+    pub ensures: Vec<Constraint>,  // Post-conditions (e.g., output confidence > 0.99)
+}
+
+Crate 2: tpt-logic-parser (The Ingestion)
+Purpose: A security-first, zero-copy parser that translates structured AI outputs, JSON payloads, or natural language prompts into the tpt-logic-ast.
+Design:
+Immune to injection attacks. If the parser encounters malformed or malicious input designed to bypass logical bounds, it returns a hard ParseError::MaliciousPayload and aborts.
+Relies only on tpt-logic-ast. Zero external parsing libraries (no serde_json for the core logic path; uses a custom zero-copy parser to maintain the strict dependency chain).
+Crate 3: tpt-logic-solver (The Verification Engine)
+Purpose: The mathematical core. Proves whether a given state satisfies a Contract.
+Design:
+Self-Contained: We do not use Z3 or any external SMT solver (which would violate the strict inbound dependency and supply chain control rules).
+Algorithm: Implements a pure Rust Fourier-Motzkin variable elimination algorithm optimized for QF_LRA (Quantifier-Free Linear Real Arithmetic).
+Output: Returns a strict Result<Proof, ContractViolation>. It does not return "maybe". It returns a mathematical proof of satisfiability or a specific counter-example showing which constraint failed.
+Crate 4: tpt-logic-bridge (The Integration Layer)
+Purpose: The glue that connects the stochastic ML stack to the deterministic logic stack.
+Integration Points:
+tpt-uir Integration: Consumes the Universal Intermediate Representation. When tpt-gpu or tpt-crucible compiles a model, tpt-logic-bridge extracts the tensor shapes and numerical bounds.
+Confidence Mapping: Translates ML outputs into QF_LRA constraints.
+Example: If tpt-ml-proven outputs a diagnosis with a 95% confidence interval [0.92, 0.98], tpt-logic-bridge automatically generates the constraint: diagnosis_confidence >= 0.95.
+Wedge Contracts: Loads domain-specific contracts (e.g., healthcare_nz_data_sovereignty.contract) and applies them to the bridge.
+Crate 5: tpt-logic-ffi (The Export)
+Purpose: Safe, strictly typed Foreign Function Interface bridges.
+Design:
+Exposes a C-ABI for tpt-swarm (Go) to verify agent actions in the orchestration layer.
+Exposes WASM bindings for tpt-flight-control (TypeScript) to verify aviation logic in the browser/frontend.
+Strictly forbids passing raw pointers; all FFI boundaries use opaque handles and explicit error codes.
+3. Data Flow: The Verification Loop
+How tpt-logic resolves a real issue in tpt-healthcare-nz:
+Inference: A diagnostic model runs on tpt-gpu-runtime. It outputs a tensor representing a diagnosis and a confidence score of 0.94.
+Extraction: tpt-logic-bridge intercepts the output via the tpt-uir dialect. It extracts the confidence score (0.94) and the data origin metadata.
+Formulation: The bridge loads the healthcare_nz.contract. It generates two constraints:
+C1: diagnosis_confidence >= 0.95 (Clinical safety bound)
+C2: data_origin == "NZ_SOUTH_ISLAND" (Data sovereignty bound)
+Verification: tpt-logic-solver evaluates C1.
+Result: 0.94 >= 0.95 is mathematically False.
+Action: The solver returns ContractViolation(C1). The orchestration layer (tpt-eve) catches this, drops the inference result, and triggers a fallback protocol (e.g., routing to a human doctor). The hallucination/low-confidence output is mathematically blocked.
+4. Supply Chain & Build Rules
+To maintain TPT Solutions' absolute control:
+The cargo deny Gate: A strict deny.toml configuration must be added to the root of tpt-logic. It must hard-fail the CI build if any transitive dependency is licensed under Apache-2.0, GPL, or AGPL.
+No std in the Core: tpt-logic-ast and tpt-logic-solver must be #![no_std]. This ensures they can be deployed directly into tpt-kernel user-space processes or embedded edge swarms (tpt-crucible-alloy) without pulling in the standard library.
+Deterministic Builds: The solver must not use floating-point non-determinism. All QF_LRA math must use exact rational arithmetic (e.g., a pure Rust num-rational equivalent, written in-house if necessary to avoid dependency bloat) to ensure the proof is mathematically exact across all hardware.
+5. Execution Strategy: Getting it Built
+You are a solo maintainer. Building a self-contained SMT solver from scratch is a massive undertaking. Here is how we sequence it to maintain momentum:
+Phase 1: The AST and The Bridge (Weeks 1-2)
+Build tpt-logic-ast. Define the Contract, Variable, and Constraint structs.
+Build tpt-logic-bridge. Write the code that takes a mock tensor output from tpt-ml-proven and translates it into a Contract.
+Milestone: You can print out the logical representation of an ML output.
+Phase 2: The Solver Core (Weeks 3-6)
+Build tpt-logic-solver. Implement Fourier-Motzkin elimination for simple 2-variable and 3-variable systems first.
+Write exhaustive property-based tests (using proptest - ensure it's MIT licensed) to verify the solver never returns a false positive.
+Milestone: The solver can mathematically prove simple linear contracts.
+Phase 3: Integration and The Wedge (Weeks 7-8)
+Wire tpt-logic into tpt-healthcare-nz.
+Force a scenario where the ML model outputs a low-confidence result, and watch tpt-logic successfully block it in production.
+Milestone: The first real-world issue resolved. The Singularity map is no longer just theory; it is executing in production.
