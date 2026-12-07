@@ -43,7 +43,7 @@ pub use num::{BigInt, BigUint, Rational};
 pub enum Domain {
     /// Real numbers (QF_LRA native).
     Real,
-    /// Integers. The solver uses a real relaxation; see `tpt-logic-solver`.
+    /// Integers. The solver decides them exactly by branch-and-bound; see `tpt-logic-solver`.
     Integer,
     /// Booleans, encoded as the integers 0 and 1.
     Boolean,

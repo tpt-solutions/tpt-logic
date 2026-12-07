@@ -328,6 +328,11 @@ pub extern "C" fn tpt_verify(contract: u64) -> u64 {
             set_error(TPT_ERR_SOLVER_LIMIT);
             INVALID_HANDLE
         }
+        // `verify_with` never produces this; it is reported as a refusal for completeness.
+        Err(ContractViolation::CertificateUnavailable { .. }) => {
+            set_error(TPT_ERR_SOLVER_LIMIT);
+            INVALID_HANDLE
+        }
         Err(ContractViolation::InvalidContract { .. }) => {
             set_error(TPT_ERR_INVALID_CONTRACT);
             INVALID_HANDLE

@@ -71,10 +71,10 @@ match gate(&output, &contract, &categories)? {
 ```
 
 Here the interval `[0.92, 0.98]` does not guarantee `0.95`, so the result is
-`Fallback(ContractViolation(C1))`. The message also carries
-`[relaxed integer/boolean domain]`, because `data_origin` is an integer variable
-and was checked by real relaxation. Raise the lower bound to `0.95` and C1 is
-proven.
+`Fallback(ContractViolation(C1))`. Its `explanation()` names the witness, which
+is a model that satisfies the observed interval and breaks C1. `data_origin` is an
+integer variable, and the solver decides it exactly. Raise the lower bound to
+`0.95` and C1 is proven.
 
 ## How an output becomes constraints
 

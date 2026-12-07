@@ -10,6 +10,12 @@ this crate uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Initial version. Not yet tagged; the `v0.1.0` tag is a maintainer decision.
 
 ### Added
+- `verify_certified` and `check_certificate`: Farkas-style certificates for each
+  proven `ensures`, checked by adding inequalities with no elimination.
+- `ContractViolation::explanation()`: a plain-language account of a violation,
+  naming the witness.
+- `ContractViolation::CertificateUnavailable`, for proofs that needed branching.
+- Exact integer and Boolean decisions by branch-and-bound (depth limit 64).
 
 - `verify` and `verify_with`: decide a `Contract` by checking that
   `requires ∧ ¬ensures[i]` is infeasible for each `i`.

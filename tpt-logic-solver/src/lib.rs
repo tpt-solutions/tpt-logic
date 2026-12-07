@@ -1,37 +1,46 @@
 //! # tpt-logic-solver
 //!
 //! The verification engine. [`verify`] decides whether a [`Contract`] holds:
-//! for every `ensures` constraint `c`, the system `requires ∧ ¬c` must be
-//! unsatisfiable. Each check is an exact Fourier-Motzkin elimination over
-//! rationals, so there is no floating point and no randomness.
+//! for every `ensures` constraint `c`, the system `requires ∧ ¬c` must have no
+//! solution. Each check is an exact Fourier-Motzkin elimination over rationals,
+//! so there is no floating point and no randomness.
 //!
-//! The answer is always one of three things:
+//! The answer is always one of these:
 //!
 //! * `Ok(Proof)`: every ensures constraint is entailed by the requires constraints.
-//! * `Err(ContractViolation::Violated { .. })`: a specific constraint fails.
-//! * `Err(ContractViolation::SolverLimitExceeded { .. })` or `InvalidContract`:
+//! * `Err(ContractViolation::Violated { .. })`: a specific constraint fails, with
+//!   an exact witness and a plain-language [`ContractViolation::explanation`].
+//! * `Err(SolverLimitExceeded)`, `InvalidContract` or `CertificateUnavailable`:
 //!   the solver refused to decide. It never returns "maybe".
+//!
+//! ## Certificates
+//!
+//! [`verify_certified`] also returns a [`Certificate`] for each proven `ensures`.
+//! A certificate is a list of non-negative multipliers over the input
+//! inequalities whose sum is a contradiction. [`check_certificate`] verifies it
+//! by adding those inequalities up, without running elimination. A proof is
+//! then trusted only as far as that small checker is.
 //!
 //! ## Integer and Boolean domains
 //!
-//! The engine decides QF_LRA. Integer variables are handled by a real
-//! relaxation, and Boolean variables are constrained to `[0, 1]`. A relaxation
-//! proof is sound: if the relaxed system is infeasible, so is the integer one.
-//! A relaxed counter-example may be spurious, so it is reported with
-//! `relaxed: true`. Branch-and-bound is not implemented.
+//! Integer and Boolean variables are decided exactly by branch-and-bound. The
+//! real relaxation is solved first, and fractional values are split with
+//! `x <= floor` and `x >= ceil`. Boolean variables are constrained to `[0, 1]`.
+//! The search is bounded by a depth limit and the step budget, so it reports
+//! `SolverLimitExceeded` rather than guessing.
 //!
 //! ## Contradictory requires
 //!
-//! If the `requires` constraints are themselves unsatisfiable, [`verify`]
-//! returns `InvalidContract`. It never proves `ensures` vacuously.
+//! If the `requires` constraints have no solution (over integers where
+//! relevant), [`verify`] returns `InvalidContract`. It never proves `ensures`
+//! vacuously.
 //!
 //! ## Counter-example witnesses
 //!
-//! A violation carries a witness: an exact rational assignment to every
-//! variable of the contract that satisfies `requires ∧ ¬ensures`. The witness
-//! is checked against the original inequalities before it is returned. For a
-//! relaxed contract the witness is a real model, which is not necessarily an
-//! integer or Boolean one.
+//! A violation carries a witness: an exact assignment to every variable of the
+//! contract that satisfies `requires ∧ ¬ensures`, with integer and Boolean
+//! variables taking integer values. The witness is checked against the original
+//! inequalities before it is returned.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -41,13 +50,13 @@ extern crate alloc;
 
 mod fm;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
-use fm::{feasible, feasible_model, Budget, Ineq, LimitHit, Model};
+use fm::{feasible_model, int_model, refute, seal, Budget, Ineq, LimitHit, Model, Prov};
 use tpt_logic_ast::{ComparisonOp, Constraint, Contract, Domain, LinearExpression, Rational};
 
 /// Resource bounds for one verification run.
@@ -55,7 +64,7 @@ use tpt_logic_ast::{ComparisonOp, Constraint, Contract, Domain, LinearExpression
 pub struct Config {
     /// Maximum number of inequalities alive at once.
     pub max_constraints: usize,
-    /// Maximum number of pairwise combinations across the whole run.
+    /// Maximum number of elimination steps and branch nodes across the whole run.
     pub max_steps: u64,
 }
 
@@ -73,9 +82,10 @@ impl Default for Config {
 pub struct Proof {
     /// Indices into `contract.ensures` that were proven, in order.
     pub proven: Vec<usize>,
-    /// Number of elimination steps performed.
+    /// Number of elimination steps and branch nodes performed.
     pub steps: u64,
-    /// True if an integer or Boolean variable was handled by real relaxation.
+    /// True if the contract has integer or Boolean variables. Those are decided
+    /// exactly by branch-and-bound.
     pub relaxed: bool,
 }
 
@@ -97,6 +107,22 @@ impl Proof {
     }
 }
 
+/// A checkable proof that one `ensures` constraint is entailed.
+///
+/// `refutations` has one entry for each way `¬ensures` can hold (two for `==`).
+/// Each entry lists `(input, multiplier)` pairs with multiplier `> 0`. The input
+/// index is a position in this system, in order: the requires inequalities (in
+/// contract order), then the domain bounds of Boolean variables, then the
+/// inequalities of the negated alternative. Adding the listed inequalities with
+/// those multipliers cancels every variable and leaves a contradiction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Certificate {
+    /// Index into `contract.ensures`.
+    pub ensures: usize,
+    /// One refutation per negation alternative.
+    pub refutations: Vec<Vec<(usize, Rational)>>,
+}
+
 /// Why verification did not succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContractViolation {
@@ -107,11 +133,12 @@ pub enum ContractViolation {
         index: usize,
         /// Label of the failing constraint, e.g. `C1`.
         label: String,
-        /// True if the counter-example came from a real relaxation of integer or Boolean variables.
+        /// Always `false`. Counter-examples come from exact search over integer
+        /// and Boolean variables. The field is kept for compatibility.
         relaxed: bool,
         /// A model of `requires ∧ ¬ensures[index]`: one exact value per
-        /// contract variable, in first-appearance order. Empty if the model
-        /// could not be certified (this indicates a solver bug).
+        /// contract variable, in first-appearance order. Empty only if the
+        /// model could not be certified (a solver bug).
         witness: Vec<(String, Rational)>,
     },
     /// The configured size or step bound was reached. The solver did not decide.
@@ -121,28 +148,60 @@ pub enum ContractViolation {
         /// Steps performed before the bound was hit.
         steps: u64,
     },
-    /// The contract is malformed for the solver, e.g. one name with two domains.
+    /// The contract is malformed for the solver, or its requires have no solution.
     InvalidContract {
         /// What is wrong.
         reason: String,
     },
+    /// The proof holds, but no certificate can be produced for it. This happens
+    /// when a refutation needed integer branching, which certificates do not cover.
+    CertificateUnavailable {
+        /// Why no certificate exists.
+        reason: String,
+    },
+}
+
+impl ContractViolation {
+    /// A plain-language account of the outcome. For a violation, it names the
+    /// failing constraint and gives the witness that breaks it.
+    pub fn explanation(&self) -> String {
+        match self {
+            ContractViolation::Violated { label, witness, .. } => {
+                if witness.is_empty() {
+                    return format!("{label} fails: no model could be certified.");
+                }
+                let assignments: Vec<String> = witness
+                    .iter()
+                    .map(|(name, value)| format!("{name} = {}", show(value)))
+                    .collect();
+                format!(
+                    "{label} fails: a model with {} satisfies every requires clause and breaks {label}.",
+                    assignments.join(", ")
+                )
+            }
+            ContractViolation::SolverLimitExceeded { reason, .. } => {
+                format!("undecided: {reason}.")
+            }
+            ContractViolation::InvalidContract { reason } => format!("rejected: {reason}."),
+            ContractViolation::CertificateUnavailable { reason } => {
+                format!("proven, but no certificate: {reason}.")
+            }
+        }
+    }
 }
 
 impl fmt::Display for ContractViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ContractViolation::Violated { label, relaxed, .. } => {
-                write!(f, "ContractViolation({label})")?;
-                if *relaxed {
-                    write!(f, " [relaxed integer/boolean domain]")?;
-                }
-                Ok(())
-            }
+            ContractViolation::Violated { label, .. } => write!(f, "ContractViolation({label})"),
             ContractViolation::SolverLimitExceeded { reason, steps } => {
                 write!(f, "SolverLimitExceeded after {steps} steps: {reason}")
             }
             ContractViolation::InvalidContract { reason } => {
                 write!(f, "InvalidContract: {reason}")
+            }
+            ContractViolation::CertificateUnavailable { reason } => {
+                write!(f, "CertificateUnavailable: {reason}")
             }
         }
     }
@@ -155,21 +214,105 @@ pub fn verify(contract: &Contract) -> Result<Proof, ContractViolation> {
 
 /// Verifies a contract with explicit bounds.
 pub fn verify_with(contract: &Contract, config: &Config) -> Result<Proof, ContractViolation> {
-    let vars = VarTable::build(contract.requires.iter().chain(contract.ensures.iter()))?;
-    let mut base = Vec::new();
-    for c in &contract.requires {
-        base.extend(to_ineqs(&c.lhs, c.op, &vars)?);
+    run_verification(contract, config, false).map(|(proof, _)| proof)
+}
+
+/// Verifies a contract and returns a [`Certificate`] for each proven `ensures`.
+pub fn verify_certified(
+    contract: &Contract,
+) -> Result<(Proof, Vec<Certificate>), ContractViolation> {
+    run_verification(contract, &Config::default(), true)
+}
+
+/// Checks a certificate against a contract. Only the certificate's arithmetic
+/// is trusted: no elimination is run. Returns `true` if every refutation is a
+/// valid contradiction.
+pub fn check_certificate(contract: &Contract, cert: &Certificate) -> bool {
+    let Ok(vars) = VarTable::build(contract.requires.iter().chain(contract.ensures.iter())) else {
+        return false;
+    };
+    let Some(ensure) = contract.ensures.get(cert.ensures) else {
+        return false;
+    };
+    let Ok(base) = base_system(contract, &vars) else {
+        return false;
+    };
+    let Ok(alternatives) = negation_alternatives(ensure, &vars) else {
+        return false;
+    };
+    if cert.refutations.len() != alternatives.len() {
+        return false;
     }
-    base.extend(vars.domain_bounds());
+    alternatives
+        .into_iter()
+        .zip(&cert.refutations)
+        .all(|(alternative, refutation)| {
+            let mut system = base.clone();
+            system.extend(alternative);
+            refutes(&system, refutation)
+        })
+}
+
+/// True if the multipliers in `refutation` sum to a contradiction over `system`.
+fn refutes(system: &[Ineq], refutation: &[(usize, Rational)]) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut coeffs: BTreeMap<usize, Rational> = BTreeMap::new();
+    let mut constant = Rational::zero();
+    let mut strict = false;
+    for (index, multiplier) in refutation {
+        if multiplier.signum() <= 0 || !seen.insert(*index) {
+            return false;
+        }
+        let Some(ineq) = system.get(*index) else {
+            return false;
+        };
+        for (k, c) in &ineq.coeffs {
+            let sum = match coeffs.get(k) {
+                Some(existing) => existing.add(&multiplier.mul(c)),
+                None => multiplier.mul(c),
+            };
+            if sum.is_zero() {
+                coeffs.remove(k);
+            } else {
+                coeffs.insert(*k, sum);
+            }
+        }
+        constant = constant.add(&multiplier.mul(&ineq.constant));
+        strict |= ineq.strict;
+    }
+    if !coeffs.is_empty() {
+        return false;
+    }
+    let s = constant.signum();
+    s > 0 || (s == 0 && strict)
+}
+
+/// Outcome of checking one negation alternative.
+enum Alternative {
+    /// No solution. The certificate is present when one was requested and exists.
+    Refuted(Option<Prov>),
+    /// A solution, which is a counter-example.
+    Model(BTreeMap<usize, Rational>),
+}
+
+fn run_verification(
+    contract: &Contract,
+    config: &Config,
+    certify: bool,
+) -> Result<(Proof, Vec<Certificate>), ContractViolation> {
+    let vars = VarTable::build(contract.requires.iter().chain(contract.ensures.iter()))?;
+    let ints = vars.integral();
+    let mut base = base_system(contract, &vars)?;
+    seal(&mut base);
 
     let mut budget = Budget {
         steps: 0,
         max_steps: config.max_steps,
         max_constraints: config.max_constraints,
     };
-    match feasible(base.clone(), &mut budget) {
-        Ok(true) => {}
-        Ok(false) => {
+    match int_model(&base, &ints, &mut budget, 0) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
             return Err(ContractViolation::InvalidContract {
                 reason: "requires are unsatisfiable".into(),
             })
@@ -178,39 +321,95 @@ pub fn verify_with(contract: &Contract, config: &Config) -> Result<Proof, Contra
     }
 
     let mut proven = Vec::new();
+    let mut certificates = Vec::new();
     for (index, ensure) in contract.ensures.iter().enumerate() {
-        let mut witness = None;
+        let mut refutations: Vec<Option<Prov>> = Vec::new();
+        let mut counter_model = None;
         for alternative in negation_alternatives(ensure, &vars)? {
             let mut system = base.clone();
             system.extend(alternative);
-            match feasible_model(&system, &mut budget) {
-                Ok(Model::Certified(model)) => {
-                    witness = Some(vars.named(&model));
+            seal(&mut system);
+            match check_alternative(&system, &ints, &mut budget, certify) {
+                Ok(Alternative::Refuted(certificate)) => refutations.push(certificate),
+                Ok(Alternative::Model(model)) => {
+                    counter_model = Some(model);
                     break;
                 }
-                Ok(Model::Uncertified) => {
-                    witness = Some(Vec::new());
-                    break;
-                }
-                Ok(Model::Infeasible) => {}
                 Err(hit) => return Err(limit_violation(hit, &budget)),
             }
         }
-        if let Some(witness) = witness {
+        if let Some(model) = counter_model {
             return Err(ContractViolation::Violated {
                 index,
                 label: label_of(ensure, index),
-                relaxed: vars.relaxed(),
-                witness,
+                relaxed: false,
+                witness: vars.named(&model),
+            });
+        }
+        if certify {
+            let mut certified = Vec::new();
+            for refutation in refutations {
+                match refutation {
+                    Some(prov) => certified.push(prov),
+                    None => {
+                        return Err(ContractViolation::CertificateUnavailable {
+                            reason: format!(
+                                "refuting {} needed integer branching",
+                                label_of(ensure, index)
+                            ),
+                        })
+                    }
+                }
+            }
+            certificates.push(Certificate {
+                ensures: index,
+                refutations: certified,
             });
         }
         proven.push(index);
     }
-    Ok(Proof {
-        proven,
-        steps: budget.steps,
-        relaxed: vars.relaxed(),
-    })
+    Ok((
+        Proof {
+            proven,
+            steps: budget.steps,
+            relaxed: vars.relaxed(),
+        },
+        certificates,
+    ))
+}
+
+/// Decides one negation alternative. The system must already be sealed.
+fn check_alternative(
+    system: &[Ineq],
+    ints: &[usize],
+    budget: &mut Budget,
+    certify: bool,
+) -> Result<Alternative, LimitHit> {
+    if certify || !ints.is_empty() {
+        if let Some(prov) = refute(system.to_vec(), budget)? {
+            return Ok(Alternative::Refuted(Some(prov)));
+        }
+    }
+    if ints.is_empty() {
+        return match feasible_model(system, budget)? {
+            Model::Infeasible => Ok(Alternative::Refuted(None)),
+            Model::Uncertified => Err(LimitHit("internal: model could not be certified")),
+            Model::Certified(model) => Ok(Alternative::Model(model)),
+        };
+    }
+    match int_model(system, ints, budget, 0)? {
+        None => Ok(Alternative::Refuted(None)),
+        Some(model) => Ok(Alternative::Model(model)),
+    }
+}
+
+fn base_system(contract: &Contract, vars: &VarTable) -> Result<Vec<Ineq>, ContractViolation> {
+    let mut base = Vec::new();
+    for c in &contract.requires {
+        base.extend(to_ineqs(&c.lhs, c.op, vars)?);
+    }
+    base.extend(vars.domain_bounds());
+    Ok(base)
 }
 
 fn limit_violation(hit: LimitHit, budget: &Budget) -> ContractViolation {
@@ -220,8 +419,8 @@ fn limit_violation(hit: LimitHit, budget: &Budget) -> ContractViolation {
     }
 }
 
-/// Decides whether a set of constraints has a common real solution (with the
-/// same integer/Boolean handling as [`verify`]).
+/// Decides whether a set of constraints has a common solution, with integer and
+/// Boolean variables decided exactly.
 pub fn is_satisfiable(
     constraints: &[Constraint],
     config: &Config,
@@ -232,12 +431,15 @@ pub fn is_satisfiable(
         system.extend(to_ineqs(&c.lhs, c.op, &vars)?);
     }
     system.extend(vars.domain_bounds());
+    seal(&mut system);
     let mut budget = Budget {
         steps: 0,
         max_steps: config.max_steps,
         max_constraints: config.max_constraints,
     };
-    feasible(system, &mut budget).map_err(|hit| limit_violation(hit, &budget))
+    int_model(&system, &vars.integral(), &mut budget, 0)
+        .map(|model| model.is_some())
+        .map_err(|hit| limit_violation(hit, &budget))
 }
 
 fn label_of(c: &Constraint, index: usize) -> String {
@@ -246,6 +448,11 @@ fn label_of(c: &Constraint, index: usize) -> String {
     } else {
         c.label.clone()
     }
+}
+
+/// Formats a value as a decimal when it has one, otherwise as a fraction.
+fn show(r: &Rational) -> String {
+    r.to_decimal_string().unwrap_or_else(|| r.to_string())
 }
 
 /// Variable names mapped to solver indices, with their domains.
@@ -304,6 +511,16 @@ impl VarTable {
             .collect()
     }
 
+    /// Indices of the variables that must take integer values.
+    fn integral(&self) -> Vec<usize> {
+        self.order
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| matches!(d, Domain::Integer | Domain::Boolean))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     fn lookup(&self, name: &str) -> Result<usize, ContractViolation> {
         self.index
             .get(name)
@@ -314,9 +531,7 @@ impl VarTable {
     }
 
     fn relaxed(&self) -> bool {
-        self.order
-            .iter()
-            .any(|d| matches!(d, Domain::Integer | Domain::Boolean))
+        !self.integral().is_empty()
     }
 
     fn domain_bounds(&self) -> Vec<Ineq> {
@@ -324,16 +539,16 @@ impl VarTable {
         for (i, d) in self.order.iter().enumerate() {
             if *d == Domain::Boolean {
                 // -x <= 0 and x - 1 <= 0
-                out.push(Ineq {
-                    coeffs: [(i, Rational::from_i64(-1))].into_iter().collect(),
-                    constant: Rational::zero(),
-                    strict: false,
-                });
-                out.push(Ineq {
-                    coeffs: [(i, Rational::one())].into_iter().collect(),
-                    constant: Rational::from_i64(-1),
-                    strict: false,
-                });
+                out.push(Ineq::new(
+                    [(i, Rational::from_i64(-1))].into_iter().collect(),
+                    Rational::zero(),
+                    false,
+                ));
+                out.push(Ineq::new(
+                    [(i, Rational::one())].into_iter().collect(),
+                    Rational::from_i64(-1),
+                    false,
+                ));
             }
         }
         out
@@ -351,15 +566,13 @@ fn to_ineqs(
     for (c, v) in &norm.terms {
         coeffs.insert(vars.lookup(&v.name)?, c.clone());
     }
-    let base = Ineq {
-        coeffs,
-        constant: norm.constant.clone(),
-        strict: false,
-    };
-    let negated = |i: &Ineq| Ineq {
-        coeffs: i.coeffs.iter().map(|(k, c)| (*k, c.neg())).collect(),
-        constant: i.constant.neg(),
-        strict: i.strict,
+    let base = Ineq::new(coeffs, norm.constant.clone(), false);
+    let negated = |i: &Ineq| {
+        Ineq::new(
+            i.coeffs.iter().map(|(k, c)| (*k, c.neg())).collect(),
+            i.constant.neg(),
+            i.strict,
+        )
     };
     Ok(match op {
         ComparisonOp::LessEq => alloc::vec![base],

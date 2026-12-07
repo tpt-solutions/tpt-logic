@@ -90,25 +90,35 @@ file instead, use `tpt-logic-parser`.
 
 ## Integer and Boolean domains
 
-The solver decides QF_LRA, which is real-only. Integer variables are handled by
-a **real relaxation**:
+Integer and Boolean variables are decided **exactly**. The real relaxation is
+solved first. If its solution has a fractional value for an integer variable,
+the search splits that variable into `x <= floor` and `x >= ceil` and recurses.
+Boolean variables are integers in `[0, 1]`.
 
-- A **proof** is sound. If the relaxed system is infeasible, so is the integer
-  one.
-- A **counter-example** may be spurious. It is reported with `relaxed: true`,
-  both in `Proof::relaxed` and in `Violated::relaxed`.
+- A **proof** covers the integer points only. A requires set with no integer
+  solution is rejected as `InvalidContract`.
+- A **counter-example** is an integer model. `Violated::relaxed` is always
+  `false`.
+- The search is bounded by a depth limit (64) and the step budget. If either is
+  hit, the result is `SolverLimitExceeded`, never a guess.
 
-Branch-and-bound is not implemented.
+## Certificates
 
-## Vacuous truth
+`verify_certified` returns a `Certificate` for each proven `ensures`. It holds
+non-negative multipliers over the input inequalities, and their sum is a
+contradiction. `check_certificate` verifies it by adding those inequalities, with
+no elimination. A refutation that needed branching has no certificate, and
+`verify_certified` returns `CertificateUnavailable` for it.
 
-If the `requires` constraints are themselves unsatisfiable, every `ensures`
-constraint is proven, because nothing is possible. To reject such contracts, call
-`is_satisfiable` on the `requires` first:
+## Contradictory requires
+
+If the `requires` constraints have no solution, `verify` returns
+`InvalidContract("requires are unsatisfiable")`. It never proves `ensures`
+vacuously. `is_satisfiable` gives the same answer directly:
 
 ```rust
 use tpt_logic_ast::{ComparisonOp, Constraint, Contract, Domain, LinearExpression, Rational, Variable};
-use tpt_logic_solver::{is_satisfiable, verify, Config};
+use tpt_logic_solver::{is_satisfiable, verify, Config, ContractViolation};
 
 let x = Variable::new("x", Domain::Real);
 let le = |v: i64| LinearExpression::constant(Rational::from_i64(v));
@@ -120,9 +130,10 @@ let requires = vec![
 ];
 
 assert_eq!(is_satisfiable(&requires, &Config::default()), Ok(false));
-
-// verify would say the ensures holds vacuously, so check first.
-let _ = verify(&Contract { requires, ensures: vec![] });
+assert!(matches!(
+    verify(&Contract { requires, ensures: vec![] }),
+    Err(ContractViolation::InvalidContract { .. })
+));
 ```
 
 ## Limits

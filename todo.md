@@ -131,10 +131,10 @@ Scope: all five crates, all domains (Real, Integer, Boolean), JSON + natural-lan
 - [x] CI: add a job that runs the CLI on the wedge contract and checks the exit code. — **Done:** `cli-wedge` job in `.github/workflows/ci.yml`. Not yet run on GitHub.
 
 ### 7c. Innovation (candidates, to decide with maintainer)
-- [ ] Human-readable explanation for violations: "C1 fails: a model with diagnosis_confidence = 0.94 satisfies every requires clause".
-- [ ] Checkable proof certificates: record the Farkas-style combination for each proven ensures, so an independent checker can re-verify a proof without trusting the solver.
-- [ ] Branch-and-bound for Integer and Boolean domains, so integer counter-examples are exact rather than relaxed.
-- [ ] Python and Node bindings generated from the C ABI, to widen adoption beyond Rust, Go and WASM.
+- [x] Human-readable explanation for violations: "C1 fails: a model with diagnosis_confidence = 0.94 satisfies every requires clause". — **Done:** `ContractViolation::explanation()`, e.g. "C1 fails: a model with diagnosis_confidence = 0.94 satisfies every requires clause and breaks C1." The CLI prints it.
+- [x] Checkable proof certificates: record the Farkas-style combination for each proven ensures, so an independent checker can re-verify a proof without trusting the solver. — **Done:** `verify_certified` returns a `Certificate` per proven `ensures`. `check_certificate` verifies it with no elimination, and tests reject tampered certificates. Refutations that needed branching have no certificate (`CertificateUnavailable`). CLI: `check --cert`.
+- [x] Branch-and-bound for Integer and Boolean domains, so integer counter-examples are exact rather than relaxed. — **Done:** integer and Boolean variables are decided exactly by branch-and-bound (depth limit 64, step budget). Counter-examples are exact, so `relaxed` is always false. The requires check is exact too, so integer-infeasible requires are rejected.
+- [ ] Python and Node bindings generated from the C ABI, to widen adoption beyond Rust, Go and WASM. — **Partly done:** Python (`tpt-logic-ffi/python/tpt_logic.py`, ctypes, 7 tests pass against the release cdylib). The bindings are hand-written, not generated, and expose only what the C ABI exposes (no witness or explanation). Node: not done here; the existing WASM package already runs under Node.
 
 ## Open Decisions (to resolve before the affected phase)
 

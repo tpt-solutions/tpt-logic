@@ -89,8 +89,9 @@ A `.contract` file can also set `"$schema"` to the schema path. The parser ignor
 
 ## Limits of this version
 
-* Integer and Boolean variables use a real relaxation. Counter-examples found this
-  way are flagged `relaxed: true` and may be spurious. Branch-and-bound is not implemented.
+* Integer and Boolean variables are decided exactly by branch-and-bound, bounded by
+  a depth limit and the step budget. Certificates do not cover refutations that needed
+  branching.
 * A violation names the failing constraint and carries a witness: exact values for
   every variable that satisfy the `requires` and break the `ensures`. The witness is
   checked against the original inequalities before it is returned.

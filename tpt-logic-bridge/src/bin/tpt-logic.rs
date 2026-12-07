@@ -21,10 +21,10 @@ use std::process::ExitCode;
 use tpt_logic_ast::{Constraint, Contract, Domain, Rational};
 use tpt_logic_bridge::load_contract_file;
 use tpt_logic_parser::{contract_to_json, parse_natural};
-use tpt_logic_solver::{verify, ContractViolation};
+use tpt_logic_solver::{check_certificate, verify, verify_certified, ContractViolation};
 
 const USAGE: &str = "usage:
-  tpt-logic check <file.contract> [--require \"<clause>\"]... [--json]
+  tpt-logic check <file.contract> [--require \"<clause>\"]... [--json] [--cert]
   tpt-logic check --nl \"<clauses>\" [--require \"<clause>\"]... [--json]
   tpt-logic to-json \"<clauses>\" [--require \"<clause>\"]...
 exit codes: 0 proven, 1 violated, 2 refused (limit, invalid, parse error, usage)";
@@ -35,6 +35,7 @@ struct Options {
     nl: Option<String>,
     requires: Vec<String>,
     json: bool,
+    cert: bool,
 }
 
 fn main() -> ExitCode {
@@ -69,6 +70,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--json" => opts.json = true,
+            "--cert" => opts.cert = true,
             "--require" => {
                 let value = it
                     .next()
@@ -126,8 +128,16 @@ fn check(opts: Options) -> Result<ExitCode, String> {
     let extra = extra_requires(&opts, &contract)?;
     contract.requires.extend(extra);
 
-    match verify(&contract) {
-        Ok(proof) => {
+    let outcome = if opts.cert {
+        verify_certified(&contract).map(|(proof, certs)| {
+            let valid = certs.iter().all(|c| check_certificate(&contract, c));
+            (proof, Some((certs.len(), valid)))
+        })
+    } else {
+        verify(&contract).map(|proof| (proof, None))
+    };
+    match outcome {
+        Ok((proof, certified)) => {
             let labels: Vec<String> = proof
                 .proven
                 .iter()
@@ -151,40 +161,45 @@ fn check(opts: Options) -> Result<ExitCode, String> {
                     labels.join(", ")
                 );
                 if proof.relaxed {
-                    println!("note: integer/boolean variables were relaxed to reals");
+                    println!(
+                        "note: integer/boolean variables were decided exactly by branch-and-bound"
+                    );
+                }
+            }
+            if let Some((count, valid)) = certified {
+                if !valid {
+                    return Err("internal: a certificate failed its independent check".to_string());
+                }
+                if !opts.json {
+                    println!("certificates: {count} checked, all valid");
                 }
             }
             Ok(ExitCode::SUCCESS)
         }
-        Err(ContractViolation::Violated {
-            index,
-            label,
-            relaxed,
-            witness,
-        }) => {
+        Err(violation @ ContractViolation::Violated { .. }) => {
+            let explanation = violation.explanation();
+            let ContractViolation::Violated {
+                index,
+                label,
+                relaxed,
+                witness,
+            } = violation
+            else {
+                unreachable!("matched Violated above")
+            };
             if opts.json {
                 let w: Vec<String> = witness
                     .iter()
                     .map(|(n, v)| format!("{}:{}", json_str(n), json_str(&show(v))))
                     .collect();
                 println!(
-                    "{{\"result\":\"violated\",\"index\":{index},\"label\":{},\"relaxed\":{relaxed},\"witness\":{{{}}}}}",
+                    "{{\"result\":\"violated\",\"index\":{index},\"label\":{},\"relaxed\":{relaxed},\"witness\":{{{}}},\"explanation\":{}}}",
                     json_str(&label),
-                    w.join(",")
+                    w.join(","),
+                    json_str(&explanation)
                 );
             } else {
-                println!("VIOLATED: {label} is not entailed by the requires");
-                if witness.is_empty() {
-                    println!("  witness unavailable (the solver could not certify a model)");
-                } else {
-                    println!("  witness, a model of the requires that breaks {label}:");
-                    for (name, value) in &witness {
-                        println!("    {name} = {}", show(value));
-                    }
-                }
-                if relaxed {
-                    println!("  note: integer/boolean variables were relaxed; the witness is a real model");
-                }
+                println!("VIOLATED: {explanation}");
             }
             Ok(ExitCode::from(1))
         }

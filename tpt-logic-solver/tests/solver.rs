@@ -169,26 +169,65 @@ fn boolean_domain_is_bounded() {
     let b = Variable::new("flag", Domain::Boolean);
     let c = contract(vec![], vec![bound(b.clone(), ComparisonOp::LessEq, "1")]);
     assert!(verify(&c).is_ok());
+    // flag >= 1 is refuted by the Boolean model flag = 0.
     let c = contract(vec![], vec![bound(b.clone(), ComparisonOp::GreaterEq, "1")]);
     match verify(&c) {
-        Err(ContractViolation::Violated { relaxed, .. }) => assert!(relaxed),
+        Err(ContractViolation::Violated {
+            relaxed, witness, ..
+        }) => {
+            assert!(!relaxed);
+            assert_eq!(witness, vec![("flag".to_string(), r("0"))]);
+        }
         other => panic!("expected violation, got {other:?}"),
     }
 }
 
 #[test]
-fn integer_relaxation_is_sound_but_flagged() {
+fn integer_requires_are_decided_exactly() {
     let i = Variable::new("i", Domain::Integer);
-    // 2i = 1 has no integer solution, so i == 0 is vacuously true over the integers.
-    // The real relaxation (i = 1/2) cannot prove it, so the solver reports a relaxed violation.
+    // i = 1/2 has no integer solution, so the requires are contradictory over the integers.
+    // The real relaxation alone would accept them; branch-and-bound rejects them.
     let c = contract(
         vec![bound(i.clone(), ComparisonOp::Equal, "0.5")],
         vec![bound(i.clone(), ComparisonOp::Equal, "0")],
     );
     match verify(&c) {
-        Err(ContractViolation::Violated { relaxed, .. }) => assert!(relaxed),
-        other => panic!("expected relaxed violation, got {other:?}"),
+        Err(ContractViolation::InvalidContract { reason }) => {
+            assert_eq!(reason, "requires are unsatisfiable")
+        }
+        other => panic!("expected InvalidContract, got {other:?}"),
     }
+    // A fractional counter-example is split until an integer one remains:
+    // i in [0.5, 1.5] over the integers is only i = 1, so i == 0 is refuted by i = 1.
+    let c = contract(
+        vec![
+            bound(i.clone(), ComparisonOp::GreaterEq, "0.5"),
+            bound(i.clone(), ComparisonOp::LessEq, "1.5"),
+        ],
+        vec![bound(i.clone(), ComparisonOp::LessEq, "0")],
+    );
+    match verify(&c) {
+        Err(ContractViolation::Violated {
+            witness, relaxed, ..
+        }) => {
+            assert!(!relaxed);
+            assert_eq!(witness, vec![("i".to_string(), r("1"))]);
+        }
+        other => panic!("expected exact violation, got {other:?}"),
+    }
+    // i in [0.2, 0.8] has no integer point, so the requires are contradictory over the integers
+    // even though the real relaxation accepts them.
+    let c = contract(
+        vec![
+            bound(i.clone(), ComparisonOp::GreaterEq, "0.2"),
+            bound(i.clone(), ComparisonOp::LessEq, "0.8"),
+        ],
+        vec![bound(i.clone(), ComparisonOp::Equal, "5")],
+    );
+    assert!(matches!(
+        verify(&c),
+        Err(ContractViolation::InvalidContract { .. })
+    ));
     // A relaxation proof is sound: i >= 1 and i <= 1 entails i == 1 over the integers too.
     let c = contract(
         vec![
@@ -513,14 +552,14 @@ fn witness_respects_strict_bounds() {
 }
 
 #[test]
-fn boolean_witness_is_a_relaxed_real_model() {
+fn boolean_witness_is_exact() {
     let b = Variable::new("flag", Domain::Boolean);
     let c = contract(vec![], vec![bound(b.clone(), ComparisonOp::GreaterEq, "1")]);
     match verify(&c) {
         Err(ContractViolation::Violated {
             relaxed, witness, ..
         }) => {
-            assert!(relaxed);
+            assert!(!relaxed);
             witness_refutes(&c, &witness, 0);
         }
         other => panic!("expected violation, got {other:?}"),
@@ -578,3 +617,161 @@ fn proof_bytes_match_golden_value() {
 }
 
 const GOLDEN: &str = "01000000000000000003000000020000000000000001";
+
+// ---------------------------------------------------------------------------
+// Certificates, explanations and exact integer search
+// ---------------------------------------------------------------------------
+
+use tpt_logic_solver::{check_certificate, verify_certified, Certificate};
+
+#[test]
+fn proofs_come_with_checkable_certificates() {
+    let x = real("x");
+    let y = real("y");
+    let c = contract(
+        vec![
+            Constraint::compare(
+                LinearExpression::var(x.clone()).with_term(Rational::one(), y.clone()),
+                ComparisonOp::LessEq,
+                LinearExpression::constant(r("2")),
+            ),
+            bound(x.clone(), ComparisonOp::GreaterEq, "0"),
+            bound(y, ComparisonOp::GreaterEq, "0"),
+        ],
+        vec![bound(x, ComparisonOp::LessEq, "2")],
+    );
+    let (proof, certs) = verify_certified(&c).unwrap();
+    assert_eq!(proof.proven, vec![0]);
+    assert_eq!(certs.len(), 1);
+    assert!(check_certificate(&c, &certs[0]));
+
+    // Equality is refuted from both sides, so the certificate has two refutations.
+    let eq = contract(
+        vec![bound(real("x"), ComparisonOp::Equal, "3")],
+        vec![bound(real("x"), ComparisonOp::Equal, "3")],
+    );
+    let (_, certs) = verify_certified(&eq).unwrap();
+    assert_eq!(certs[0].refutations.len(), 2);
+    assert!(check_certificate(&eq, &certs[0]));
+}
+
+#[test]
+fn tampered_certificates_are_rejected() {
+    let x = real("x");
+    let c = contract(
+        vec![bound(x.clone(), ComparisonOp::GreaterEq, "1")],
+        vec![bound(x, ComparisonOp::GreaterEq, "0")],
+    );
+    let (_, certs) = verify_certified(&c).unwrap();
+    let good = certs[0].clone();
+    assert!(check_certificate(&c, &good));
+
+    // Scaling a multiplier keeps the contradiction, so it should still pass.
+    let mut scaled = good.clone();
+    for (_, m) in &mut scaled.refutations[0] {
+        *m = m.mul(&r("3"));
+    }
+    assert!(check_certificate(&c, &scaled));
+
+    // Dropping the only multiplier leaves nothing to contradict.
+    let empty = Certificate {
+        ensures: 0,
+        refutations: vec![vec![]],
+    };
+    assert!(!check_certificate(&c, &empty));
+
+    // A negative multiplier is not a valid certificate.
+    let mut negative = good.clone();
+    for (_, m) in &mut negative.refutations[0] {
+        *m = m.neg();
+    }
+    assert!(!check_certificate(&c, &negative));
+
+    // A certificate for a different contract is rejected.
+    let other = contract(vec![], vec![bound(real("x"), ComparisonOp::GreaterEq, "0")]);
+    assert!(!check_certificate(&other, &good));
+}
+
+#[test]
+fn integer_refutations_have_no_certificate() {
+    let i = Variable::new("i", Domain::Integer);
+    // Over the reals, i in [0.5, 1.5] and i > 1 is feasible (e.g. i = 1.2), so the
+    // relaxation cannot refute it. Over the integers the only point is i = 1, which
+    // satisfies i <= 1. Proving that needs branching, so no certificate exists.
+    let c = contract(
+        vec![
+            bound(i.clone(), ComparisonOp::GreaterEq, "0.5"),
+            bound(i.clone(), ComparisonOp::LessEq, "1.5"),
+        ],
+        vec![bound(i, ComparisonOp::LessEq, "1")],
+    );
+    match verify_certified(&c) {
+        Err(ContractViolation::CertificateUnavailable { .. }) => {}
+        other => panic!("expected CertificateUnavailable, got {other:?}"),
+    }
+}
+
+#[test]
+fn explanations_name_the_failing_constraint_and_witness() {
+    let conf = real("diagnosis_confidence");
+    let c = contract(
+        vec![bound(conf.clone(), ComparisonOp::Equal, "0.94")],
+        vec![labelled(bound(conf, ComparisonOp::GreaterEq, "0.95"), "C1")],
+    );
+    let err = verify(&c).unwrap_err();
+    assert_eq!(
+        err.explanation(),
+        "C1 fails: a model with diagnosis_confidence = 0.94 satisfies every requires clause and breaks C1."
+    );
+    let contradictory = contract(
+        vec![
+            bound(real("x"), ComparisonOp::GreaterThan, "1"),
+            bound(real("x"), ComparisonOp::LessThan, "0"),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        verify(&contradictory).unwrap_err().explanation(),
+        "rejected: requires are unsatisfiable."
+    );
+}
+
+#[test]
+fn negative_fractional_bounds_round_towards_the_right_integers() {
+    let i = Variable::new("i", Domain::Integer);
+    // Integers in [-1.5, -0.5] are just {-1}. So i >= 0 is refuted by i = -1.
+    let c = contract(
+        vec![
+            bound(i.clone(), ComparisonOp::GreaterEq, "-1.5"),
+            bound(i.clone(), ComparisonOp::LessEq, "-0.5"),
+        ],
+        vec![bound(i, ComparisonOp::GreaterEq, "0")],
+    );
+    match verify(&c) {
+        Err(ContractViolation::Violated { witness, .. }) => {
+            assert_eq!(witness, vec![("i".to_string(), r("-1"))]);
+        }
+        other => panic!("expected violation, got {other:?}"),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn every_issued_certificate_checks(
+        requires in prop::collection::vec(raw_constraint(), 0..4),
+        ensures in prop::collection::vec(raw_constraint(), 1..3),
+    ) {
+        let x = real("x");
+        let y = real("y");
+        let req: Vec<Constraint> = requires.iter().map(|r| build(r, &x, &y)).collect();
+        let ens: Vec<Constraint> = ensures.iter().map(|r| build(r, &x, &y)).collect();
+        let c = contract(req, ens);
+        if let Ok((_, certs)) = verify_certified(&c) {
+            for cert in &certs {
+                prop_assert!(check_certificate(&c, cert), "issued certificate failed to check: {cert:?}");
+            }
+        }
+    }
+}
