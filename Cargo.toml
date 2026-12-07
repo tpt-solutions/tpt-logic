@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "tpt-logic-ast",
+    "tpt-logic-parser",
+    "tpt-logic-solver",
+    "tpt-logic-bridge",
+    "tpt-logic-ffi",
+]
+
+[workspace.dependencies]
+tpt-logic-ast = { path = "tpt-logic-ast", version = "0.1.0" }
+tpt-logic-parser = { path = "tpt-logic-parser", version = "0.1.0" }
+tpt-logic-solver = { path = "tpt-logic-solver", version = "0.1.0" }
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tpt-solutions/tpt-logic"
+authors = ["TPT Solutions"]

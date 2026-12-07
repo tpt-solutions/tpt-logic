@@ -2,7 +2,7 @@ Design Specification: tpt-logic (v0.1.0)
 Repository: tpt-logic
 Maintainer: TPT Solutions
 Dependency Policy:
-Inbound: STRICT. Only MIT, BSD, Zlib, or zero-dependency crates. NO Apache-2.0.
+Inbound: STRICT. Only MIT, BSD, Zlib, ISC, Unicode, or zero-dependency crates. Apache-2.0-only crates are banned; dual "MIT OR Apache-2.0" crates are allowed and we take the MIT arm. GPL and AGPL are banned.
 Outbound: Standard Rust dual-license (MIT OR Apache-2.0).
 Objective: To provide a self-contained, zero-dependency neuro-symbolic verification engine. It translates probabilistic ML outputs into formal logical constraints (specifically Quantifier-Free Linear Real Arithmetic - QF_LRA) and mathematically proves they satisfy safety contracts before execution.
 1. Architectural Mandate
@@ -73,7 +73,7 @@ Result: 0.94 >= 0.95 is mathematically False.
 Action: The solver returns ContractViolation(C1). The orchestration layer (tpt-eve) catches this, drops the inference result, and triggers a fallback protocol (e.g., routing to a human doctor). The hallucination/low-confidence output is mathematically blocked.
 4. Supply Chain & Build Rules
 To maintain TPT Solutions' absolute control:
-The cargo deny Gate: A strict deny.toml configuration must be added to the root of tpt-logic. It must hard-fail the CI build if any transitive dependency is licensed under Apache-2.0, GPL, or AGPL.
+The cargo deny Gate: A strict deny.toml configuration must be added to the root of tpt-logic. It must hard-fail the CI build if any transitive dependency is licensed under Apache-2.0 alone (with no MIT arm), GPL, or AGPL. Dual "MIT OR Apache-2.0" dependencies pass through their MIT arm.
 No std in the Core: tpt-logic-ast and tpt-logic-solver must be #![no_std]. This ensures they can be deployed directly into tpt-kernel user-space processes or embedded edge swarms (tpt-crucible-alloy) without pulling in the standard library.
 Deterministic Builds: The solver must not use floating-point non-determinism. All QF_LRA math must use exact rational arithmetic (e.g., a pure Rust num-rational equivalent, written in-house if necessary to avoid dependency bloat) to ensure the proof is mathematically exact across all hardware.
 5. Execution Strategy: Getting it Built

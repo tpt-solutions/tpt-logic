@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  MSRV: "1.88"
+
+jobs:
+  supply-chain:
+    name: cargo deny check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  test:
+    name: cargo test (workspace)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  msrv:
+    name: build on MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --all-targets
+
+  no-std:
+    name: no_std build (embedded targets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p tpt-logic-ast -p tpt-logic-solver --target thumbv7em-none-eabihf
+      - run: cargo build -p tpt-logic-ast -p tpt-logic-solver --target x86_64-unknown-none
+
+  wasm:
+    name: WASM build and JS smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p tpt-logic-ffi --release --target wasm32-unknown-unknown
+      - run: node tpt-logic-ffi/js/smoke.mjs
+
+  go-cgo:
+    name: Go cgo smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p tpt-logic-ffi --release
+      - run: go test ./...
+        working-directory: tpt-logic-ffi/go
+
+  cli-wedge:
+    name: CLI on the wedge contract (exit codes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p tpt-logic-bridge --bin tpt-logic
+      - name: Confident output from the right region is proven (exit 0)
+        run: |
+          target/debug/tpt-logic check contracts/healthcare_nz_data_sovereignty.contract             --require "diagnosis_confidence >= 0.96" --require "data_origin == 1"
+      - name: Low confidence is violated (exit 1)
+        run: |
+          set +e
+          target/debug/tpt-logic check contracts/healthcare_nz_data_sovereignty.contract             --require "diagnosis_confidence == 0.92"
+          code=$?
+          echo "exit code: $code"
+          test "$code" -eq 1
+      - name: Contradictory requires are refused (exit 2)
+        run: |
+          set +e
+          target/debug/tpt-logic check --nl "x == 5" --require "x > 1" --require "x < 0"
+          code=$?
+          echo "exit code: $code"
+          test "$code" -eq 2

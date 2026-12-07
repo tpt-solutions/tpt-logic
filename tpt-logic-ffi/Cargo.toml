@@ -1,0 +1,20 @@
+[package]
+name = "tpt-logic-ffi"
+description = "C-ABI and WASM export of the tpt-logic verification gate, using opaque handles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["ffi", "c-abi", "wasm", "webassembly", "verification"]
+categories = ["development-tools::ffi", "wasm"]
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+tpt-logic-ast.workspace = true
+tpt-logic-parser.workspace = true
+tpt-logic-solver.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "tpt-logic-bridge"
+description = "Integration layer translating ML outputs and .contract files into tpt-logic constraints."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["machine-learning", "neuro-symbolic", "verification", "safety", "contracts"]
+categories = ["science", "algorithms"]
+
+[dependencies]
+tpt-logic-ast.workspace = true
+tpt-logic-parser.workspace = true
+tpt-logic-solver.workspace = true
+
+[[bin]]
+name = "tpt-logic"
+path = "src/bin/tpt-logic.rs"

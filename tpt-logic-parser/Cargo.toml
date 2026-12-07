@@ -1,0 +1,15 @@
+[package]
+name = "tpt-logic-parser"
+description = "Security-first JSON and natural-language ingestion for tpt-logic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["json", "parser", "contracts", "llm-safety", "natural-language"]
+categories = ["parser-implementations", "parsing"]
+
+[dependencies]
+tpt-logic-ast.workspace = true

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tpt-solutions/tpt-logic/schemas/contract.schema.json",
+  "title": "tpt-logic contract",
+  "description": "A .contract document. Each constraint means sum(coeff * var) + constant <op> 0. Decimals are exact; write them as strings to be safe.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional pointer to this schema. Ignored by the parser."
+    },
+    "variables": {
+      "type": "array",
+      "description": "Declared variables. Any variable not declared here defaults to the real domain.",
+      "items": { "$ref": "#/$defs/variable" }
+    },
+    "requires": {
+      "type": "array",
+      "description": "Pre-conditions, assumed to hold.",
+      "items": { "$ref": "#/$defs/constraint" }
+    },
+    "ensures": {
+      "type": "array",
+      "description": "Post-conditions, proven or refuted.",
+      "items": { "$ref": "#/$defs/constraint" }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "maxLength": 64
+    },
+    "decimal": {
+      "description": "An exact decimal literal. Exponents are not accepted.",
+      "oneOf": [
+        { "type": "string", "pattern": "^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)$", "maxLength": 1100 },
+        { "type": "number" }
+      ]
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "domain"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "domain": { "enum": ["real", "integer", "boolean"] }
+      }
+    },
+    "term": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coeff", "var"],
+      "properties": {
+        "coeff": { "$ref": "#/$defs/decimal" },
+        "var": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "constraint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Name used in counter-examples, e.g. C1."
+        },
+        "terms": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "$ref": "#/$defs/term" }
+        },
+        "constant": { "$ref": "#/$defs/decimal" },
+        "op": { "enum": ["<", "<=", "==", ">=", ">"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "tpt-logic-solver"
+description = "Exact Fourier-Motzkin verification engine for QF_LRA contracts. no_std, zero dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["fourier-motzkin", "smt", "linear-arithmetic", "verification", "no-std"]
+categories = ["mathematics", "algorithms", "no-std"]
+
+[dependencies]
+tpt-logic-ast.workspace = true
+
+[dev-dependencies]
+proptest = "1.12"

@@ -1,0 +1,21 @@
+{
+  "variables": [
+    { "name": "diagnosis_confidence", "domain": "real" },
+    { "name": "data_origin", "domain": "integer" }
+  ],
+  "requires": [],
+  "ensures": [
+    {
+      "label": "C1",
+      "terms": [ { "coeff": "1", "var": "diagnosis_confidence" } ],
+      "constant": "-0.95",
+      "op": ">="
+    },
+    {
+      "label": "C2",
+      "terms": [ { "coeff": "1", "var": "data_origin" } ],
+      "constant": "-1",
+      "op": "=="
+    }
+  ]
+}

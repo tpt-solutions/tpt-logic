@@ -1,0 +1,43 @@
+# cargo-deny policy for tpt-logic. Run from the repository root: cargo deny check
+#
+# Inbound dependency rule (spec §1, §4):
+#   * GPL and AGPL are hard-failed.
+#   * Apache-2.0-only dependencies are hard-failed.
+#   * Dual "MIT OR Apache-2.0" dependencies are allowed; we take the MIT arm.
+#   * MIT, BSD, Zlib, ISC and Unicode licences are allowed.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+# Version 2 rejects every licence that is not listed in `allow`. That is the
+# hard fail for GPL, AGPL and Apache-2.0-only. Apache-2.0 is deliberately NOT
+# listed: a crate licensed "MIT OR Apache-2.0" passes through its MIT arm, while
+# a crate licensed "Apache-2.0" alone fails.
+allow = [
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
